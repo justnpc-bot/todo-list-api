@@ -1,0 +1,3 @@
+from starlette.middleware.base import BaseHTTPMiddleware
+
+class SlowAPIMiddleware(BaseHTTPMiddleware): ...

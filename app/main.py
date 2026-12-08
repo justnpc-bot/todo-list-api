@@ -1,11 +1,38 @@
-from fastapi import Depends, FastAPI, HTTPException
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Request, Response, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer #, OAuth2PasswordRequestForm
+
+from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
+from slowapi.util import get_remote_address
+
 from sqlalchemy.orm import Session
+
 from app.database import Base, SessionLocal, engine
+from app.models import User
 import app.crud as crud
 import app.schemas as schemas
+import app.security as security
 
 Base.metadata.create_all(bind=engine)
 app = FastAPI(title="Todo List API")
+
+limiter = Limiter(key_func=get_remote_address)
+async def rate_limit_exceeded_handler(
+    request: Request,
+    exc: Exception
+) -> Response:
+    if isinstance(exc, RateLimitExceeded):
+        return _rate_limit_exceeded_handler(request, exc)
+    raise exc
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
+app.add_middleware(SlowAPIMiddleware)
+
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
 
 def get_db():
     db = SessionLocal()
@@ -14,21 +41,91 @@ def get_db():
     finally:
         db.close()
 
-@app.post("/register", status_code=201)
+def get_current_user(
+        token: Annotated[str, Depends(oauth2_scheme)],
+        db: Annotated[Session, Depends(get_db)]
+) -> User:
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"}
+    )
+    user_id = security.decode_access_token(token)
+    if user_id is None:
+        raise credentials_exception
+    user = db.get(User, int(user_id)) 
+    if user is None:
+        raise credentials_exception
+    return user
+
+@app.post("/register", response_model=schemas.TokenPair, status_code=201)
 def register_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
     try:
-        crud.add_user(
+        new_user = crud.add_user(
             session=db,
-            name=user.name,
-            email=user.email,
-            password=user.password
+            user_data=user
         )
     except crud.DuplicateRecordError as e:
-        raise HTTPException(status_code=409, detail=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(e)
+        )
 
-    token: str = "SECRET-TOKEN"
-    refresh_token: str = "ANOTHER-SECRET-TOKEN"
-    return {
-        "token": token,
-        "refresh_token": refresh_token
-    }
+    access_token = security.create_access_token(subject=str(new_user.user_id))
+    refresh_token = crud.save_refresh_token(db, user_id=new_user.user_id)
+    return schemas.TokenPair(
+        token=access_token,
+        refresh_token=refresh_token
+    )
+
+@app.post("/login", response_model=schemas.TokenPair)
+@limiter.limit("5/minute")
+def login(
+    request: Request,
+    form_data: schemas.LoginRequest,
+    db: Annotated[Session, Depends(get_db)]
+):
+    user = crud.authenticate_user(
+        db,
+        email=form_data.email,
+        plain_password=form_data.password
+    )
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    access_token = security.create_access_token(subject=str(user.user_id))
+    refresh_token = crud.save_refresh_token(db, user_id=user.user_id)
+    return schemas.TokenPair(
+        token=access_token,
+        refresh_token=refresh_token
+    )
+
+@app.post("/refresh", response_model=schemas.TokenPair)
+def refresh_tokens(
+    payload: schemas.RefreshRequest,
+    db: Annotated[Session, Depends(get_db)]
+):
+    result = crud.rotate_refresh_token(db, payload.refresh_token)
+    if not result:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired refresh token"
+        )
+
+    user_id, new_refresh_token = result
+    new_access_token = security.create_access_token(subject=str(user_id))
+    return schemas.TokenPair(
+        token=new_access_token,
+        refresh_token=new_refresh_token
+    )
+
+@app.post("/logout", status_code=204)
+def logout(
+    payload: schemas.RefreshRequest,
+    db: Annotated[Session, Depends(get_db)]
+):
+    crud.revoke_refresh_token(db, payload.refresh_token)
