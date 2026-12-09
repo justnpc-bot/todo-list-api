@@ -33,7 +33,7 @@ def decode_access_token(token: str) -> str | None:
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORTHM])
         return payload.get("sub")
-    except jwt.PyJWKError:
+    except jwt.PyJWTError:
         return None
 
 def hash_refresh_token(raw_token: str) -> str:

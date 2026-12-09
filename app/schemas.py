@@ -1,4 +1,8 @@
-from pydantic import BaseModel, EmailStr, field_validator
+import math
+from typing import Generic, Self, TypeVar
+from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
+
+T = TypeVar("T")
 
 class UserCreate(BaseModel):
     name: str
@@ -26,3 +30,37 @@ class TokenPair(BaseModel):
 
 class RefreshRequest(BaseModel):
     refresh_token: str
+
+class CreateTodo(BaseModel):
+    title: str
+    description: str
+
+class TodoCreated(BaseModel):
+    id: int
+    title: str
+    description: str
+
+class GetTodo(BaseModel):
+    task_id: int
+    title: str
+    description: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+class PaginatedResponse(BaseModel, Generic[T]):
+    data: list[T]
+    total: int
+    page: int
+    limit: int
+    pages: int
+
+    @classmethod
+    def create(
+        cls,
+        data: list[T],
+        total: int,
+        page: int,
+        limit: int
+    ) -> Self:
+        pages = math.ceil(total / limit) if total > 0 else 0
+        return cls(data=data, total=total, page=page, limit=limit, pages=pages)

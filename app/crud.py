@@ -1,13 +1,16 @@
 from datetime import datetime, timezone
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from app.models import User, RefreshToken
+from app.models import User, RefreshToken, Task
 from app.schemas import UserCreate
 from app.security import hash_password, verify_password
 import app.security as security
 
 class DuplicateRecordError(Exception):
+    pass
+
+class InvalidFieldException(Exception):
     pass
 
 def add_user(
@@ -91,3 +94,35 @@ def revoke_refresh_token(
     if db_token:
         db_token.revoked = True
         session.commit()
+
+def add_task(
+    session: Session,
+    user_id: int,
+    title: str,
+    description: str
+) -> Task:
+    if not title.strip() and description.strip():
+        raise InvalidFieldException("Empty title or description")
+    task = Task(
+        title=title,
+        description=description,
+        user_id=user_id
+    )
+    session.add(task)
+    session.commit()
+    session.refresh(task)
+    return task
+
+def get_task(
+    session: Session,
+    user_id: int,
+    page: int = 1,
+    size: int = 10,
+) -> tuple[list[Task], int]:
+    query = select(Task).where(Task.user_id == user_id)
+    count_stmt = select(func.count()).select_from(query.subquery())
+    total = session.scalar(count_stmt) or 0
+    offset = (page - 1) * size
+    items_stmt = query.order_by(Task.task_id).offset(offset).limit(size)
+    items = list(session.scalars(items_stmt).all())
+    return (items, total)

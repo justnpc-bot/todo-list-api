@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Request, Response, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer #, OAuth2PasswordRequestForm
 
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -129,3 +129,48 @@ def logout(
     db: Annotated[Session, Depends(get_db)]
 ):
     crud.revoke_refresh_token(db, payload.refresh_token)
+
+@app.post("/todos", response_model=schemas.TodoCreated, status_code=201)
+def create_todo(
+    payload: schemas.CreateTodo,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)]
+):
+    try:
+        task=crud.add_task(
+            session=db,
+            user_id=current_user.user_id,
+            title=payload.title,
+            description=payload.description
+        )
+    except crud.InvalidFieldException as e:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(e)
+        )
+
+    return schemas.TodoCreated(
+        id=task.task_id,
+        title=task.title,
+        description=task.description
+    )
+
+@app.get("/todos", response_model=schemas.PaginatedResponse[schemas.GetTodo])
+def list_todos(
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[User, Depends(get_current_user)],
+    page: int = Query(default=1, gt=0),
+    limit: int = Query(default=1, gt=0),
+):
+    items, total = crud.get_task(
+        session=db,
+        user_id=current_user.user_id,
+        page=page,
+        size=limit
+    )
+    return schemas.PaginatedResponse[schemas.GetTodo].create(
+        data=items,
+        total=total,
+        page=page,
+        limit=limit
+    )
