@@ -13,6 +13,12 @@ class DuplicateRecordError(Exception):
 class InvalidFieldException(Exception):
     pass
 
+class DataNotFound(Exception):
+    pass
+
+class ForbiddenAccess(Exception):
+    pass
+
 def add_user(
     session: Session,
     user_data: UserCreate
@@ -126,3 +132,21 @@ def get_task(
     items_stmt = query.order_by(Task.task_id).offset(offset).limit(size)
     items = list(session.scalars(items_stmt).all())
     return (items, total)
+
+def update_task(
+    session: Session,
+    user_id: int,
+    task_id: int,
+    new_title: str,
+    new_description: str
+) -> Task:
+    stmt = select(Task).where(Task.task_id == task_id)
+    task = session.scalar(stmt)
+    if task == None:
+        raise DataNotFound(f"there is no task assosiated with id: {task_id}")
+    if task.user_id != user_id:
+        raise ForbiddenAccess("user don't have authorization to update this data")
+    task.title = new_title
+    task.description = new_description
+    session.commit()
+    return task

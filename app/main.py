@@ -174,3 +174,36 @@ def list_todos(
         page=page,
         limit=limit
     )
+
+@app.put("/todos/{task_id}", response_model=schemas.TodoCreated)
+def update_todo(
+    payload: schemas.CreateTodo,
+    task_id: int,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)]
+):
+    try:
+        task = crud.update_task(
+            session=db,
+            user_id=current_user.user_id,
+            task_id=task_id,
+            new_title=payload.title,
+            new_description=payload.description
+        )
+    except crud.DataNotFound as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(e)
+        ) 
+
+    except crud.ForbiddenAccess as e:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(e)
+        )
+
+    return schemas.TodoCreated(
+        id=task.task_id,
+        title=task.title,
+        description=task.description
+    )
