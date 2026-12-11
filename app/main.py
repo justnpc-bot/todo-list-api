@@ -141,7 +141,8 @@ def create_todo(
             session=db,
             user_id=current_user.user_id,
             title=payload.title,
-            description=payload.description
+            description=payload.description,
+            completed=(payload.completed or False)
         )
     except crud.InvalidFieldException as e:
         raise HTTPException(
@@ -159,17 +160,30 @@ def create_todo(
 def list_todos(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[User, Depends(get_current_user)],
+    search: Annotated[str | None, Query()] = None,
+    completed: Annotated[bool | None, Query()] = None,
     page: int = Query(default=1, gt=0),
-    limit: int = Query(default=1, gt=0),
+    limit: int = Query(default=10, gt=0),
+    sort_by: Annotated[schemas.TaskSortField, Query()] = schemas.TaskSortField.ID,
+    order: Annotated[schemas.SortOrder, Query()] = schemas.SortOrder.ASC
 ):
     items, total = crud.get_task(
         session=db,
         user_id=current_user.user_id,
         page=page,
-        size=limit
+        size=limit,
+        completed=completed,
+        search=search,
+        sort_by=sort_by,
+        order=order
     )
     return schemas.PaginatedResponse[schemas.GetTodo].create(
-        data=items,
+        data=[schemas.GetTodo(
+            task_id=task.task_id,
+            title=task.title,
+            description=task.description,
+            completed=task.completed
+        ) for task in items],
         total=total,
         page=page,
         limit=limit
@@ -207,3 +221,27 @@ def update_todo(
         title=task.title,
         description=task.description
     )
+
+@app.delete("/todos/{task_id}", status_code=204)
+def delete_todo(
+    task_id: int,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)]
+):
+    try:
+        crud.delete_task(
+            session=db,
+            user_id=current_user.user_id,
+            task_id=task_id
+        )
+    except crud.DataNotFound as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(e)
+        ) 
+    
+    except crud.ForbiddenAccess as e:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(e)
+        )    

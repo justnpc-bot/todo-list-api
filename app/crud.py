@@ -1,11 +1,18 @@
 from datetime import datetime, timezone
-from sqlalchemy import func, select
+from sqlalchemy import asc, desc, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.models import User, RefreshToken, Task
-from app.schemas import UserCreate
+from app.schemas import UserCreate, TaskSortField, SortOrder
 from app.security import hash_password, verify_password
 import app.security as security
+
+SORT_COLUMNS = {
+    TaskSortField.ID: Task.task_id,
+    TaskSortField.TITLE: Task.title,
+    TaskSortField.DESCRIPTION: Task.description,
+    TaskSortField.COMPLETED: Task.completed
+}
 
 class DuplicateRecordError(Exception):
     pass
@@ -105,14 +112,16 @@ def add_task(
     session: Session,
     user_id: int,
     title: str,
-    description: str
+    description: str,
+    completed: bool = False
 ) -> Task:
     if not title.strip() and description.strip():
         raise InvalidFieldException("Empty title or description")
     task = Task(
         title=title,
         description=description,
-        user_id=user_id
+        user_id=user_id,
+        completed=completed
     )
     session.add(task)
     session.commit()
@@ -124,13 +133,33 @@ def get_task(
     user_id: int,
     page: int = 1,
     size: int = 10,
+    completed: bool | None = None,
+    search: str | None = None,
+    sort_by: TaskSortField = TaskSortField.ID,
+    order: SortOrder = SortOrder.ASC
 ) -> tuple[list[Task], int]:
     query = select(Task).where(Task.user_id == user_id)
+    if search is not None:
+        query = query.where(
+            or_(
+                Task.title.ilike(f"%{search}%"),
+                Task.description.ilike(f"%{search}%")
+            )
+        )
+    if completed is not None:
+        query = query.where(Task.completed == completed)
+
     count_stmt = select(func.count()).select_from(query.subquery())
     total = session.scalar(count_stmt) or 0
+
+    column = SORT_COLUMNS[sort_by]
+    order_clause = desc(column) if order == SortOrder.DESC else asc(column)
+    query = query.order_by(order_clause, Task.task_id.asc())
+
     offset = (page - 1) * size
     items_stmt = query.order_by(Task.task_id).offset(offset).limit(size)
     items = list(session.scalars(items_stmt).all())
+
     return (items, total)
 
 def update_task(
@@ -150,3 +179,17 @@ def update_task(
     task.description = new_description
     session.commit()
     return task
+
+def delete_task(
+    session: Session,
+    user_id: int,
+    task_id: int,
+) -> None:
+    task = session.get(Task, task_id)
+    if task is None:
+        raise DataNotFound(f"there is no task assosiated with id: {task_id}")
+    if task.user_id != user_id:
+        raise ForbiddenAccess("user don't have authorization to update this data")
+
+    session.delete(task)
+    session.commit()
